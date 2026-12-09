@@ -1,239 +1,265 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Mail, Lock, User, Eye, EyeOff, ArrowRight, Music2 } from 'lucide-react';
-import { Input } from '../../components/ui/Input';
-import { apiRequest } from '../../lib/apiClient';
+import { Eye, EyeOff, Music2, UserPlus, AlertCircle } from 'lucide-react';
+import { supabase } from '../../lib/supabase';
+import { apiRequest, BackendApiError } from '../../services/apiClient';
 import { useAuth } from '../../store/authStore';
-import { env } from '../../config/env';
 
-type RegistrationTab = 'LISTENER' | 'ARTIST';
+type AccountCategory = 'LISTENER' | 'ARTIST';
+type ArtistSubtype =
+  | 'SOLO_ARTIST'
+  | 'BAND_GROUP'
+  | 'PRODUCER_BEATMAKER'
+  | 'RECORD_LABEL'
+  | 'CREATOR';
+
+const ARTIST_SUBTYPES: Array<{ value: ArtistSubtype; label: string }> = [
+  { value: 'SOLO_ARTIST', label: 'Solo Artist' },
+  { value: 'BAND_GROUP', label: 'Band / Collective' },
+  { value: 'PRODUCER_BEATMAKER', label: 'Producer / Beatmaker' },
+  { value: 'RECORD_LABEL', label: 'Record Label' },
+  { value: 'CREATOR', label: 'Music Creator' },
+];
 
 export const RegisterPage: React.FC = () => {
   const navigate = useNavigate();
-  const { loginWithEmail } = useAuth();
+  const { refreshProfile } = useAuth();
 
-  const [tab, setTab] = useState<RegistrationTab>('LISTENER');
+  const [category, setCategory] = useState<AccountCategory>('LISTENER');
+  const [artistSubtype, setArtistSubtype] = useState<ArtistSubtype>('SOLO_ARTIST');
   const [displayName, setDisplayName] = useState('');
-  const [accountType, setAccountType] = useState('SOLO_ARTIST');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [acceptedTerms, setAcceptedTerms] = useState(false);
-
   const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setErrorMessage(null);
 
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
+    if (!acceptedTerms) {
+      setErrorMessage('You must explicitly accept the Terms and Conditions to create an account.');
       return;
     }
 
-    if (!acceptedTerms) {
-      setError('You must accept the Terms and Conditions to register.');
+    if (
+      password.length < 10 ||
+      !/[A-Z]/.test(password) ||
+      !/[a-z]/.test(password) ||
+      !/[0-9]/.test(password)
+    ) {
+      setErrorMessage(
+        'Password must be at least 10 characters and include uppercase, lowercase, and a number.'
+      );
       return;
     }
 
     setSubmitting(true);
     try {
-      if (tab === 'LISTENER') {
-        await apiRequest('/auth/register/listener', {
-          method: 'POST',
-          body: JSON.stringify({
-            displayName: displayName.trim(),
-            email: email.trim(),
-            password,
-            acceptedTerms: true,
-          }),
+      const normalizedEmail = email.trim().toLowerCase();
+      const trimmedName = displayName.trim();
+
+      const body =
+        category === 'LISTENER'
+          ? {
+              displayName: trimmedName,
+              email: normalizedEmail,
+              password,
+              accountType: 'LISTENER',
+              acceptedTerms: true as const,
+            }
+          : {
+              artistDisplayName: trimmedName,
+              email: normalizedEmail,
+              password,
+              accountType: artistSubtype,
+              acceptedTerms: true as const,
+            };
+
+      await apiRequest('/auth/register', {
+        method: 'POST',
+        body,
+      });
+
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+
+      if (signInError) {
+        navigate('/login', {
+          state: { message: 'Account created successfully. Please sign in.' },
         });
-      } else {
-        await apiRequest('/auth/register/artist', {
-          method: 'POST',
-          body: JSON.stringify({
-            artistDisplayName: displayName.trim(),
-            email: email.trim(),
-            password,
-            accountType,
-            acceptedTerms: true,
-          }),
-        });
+        return;
       }
 
-      await loginWithEmail(email, password);
-      navigate('/', { replace: true });
+      await refreshProfile();
+      navigate(category === 'ARTIST' ? '/artist/studio' : '/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed.');
+      if (err instanceof BackendApiError) {
+        const detailText = err.details?.[0]?.message;
+        setErrorMessage(detailText ? `${err.message} (${detailText})` : err.message);
+      } else {
+        setErrorMessage('Registration failed. Please verify your details and try again.');
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 flex items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md space-y-6">
-        <div className="text-center space-y-2">
-          <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400 mx-auto">
-            <Music2 className="h-6 w-6" />
+    <div className="max-w-md mx-auto my-10 p-8 rounded-2xl bg-zinc-900/90 border border-zinc-800 text-zinc-100">
+      <div className="flex items-center gap-2.5 text-amber-400 mb-2">
+        <Music2 className="w-6 h-6" />
+        <span className="text-xs font-bold uppercase tracking-widest">SEQUENCE LIZ MUSIC</span>
+      </div>
+      <h1 className="text-2xl font-bold mb-1">Create Your Account</h1>
+      <p className="text-sm text-zinc-400 mb-6">
+        Join as a Listener or Creator to stream and publish independent music.
+      </p>
+
+      <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-950 border border-zinc-800 mb-6">
+        <button
+          type="button"
+          onClick={() => setCategory('LISTENER')}
+          className={`py-2.5 rounded-lg text-sm font-semibold transition ${
+            category === 'LISTENER'
+              ? 'bg-amber-500 text-zinc-950'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          Listener
+        </button>
+        <button
+          type="button"
+          onClick={() => setCategory('ARTIST')}
+          className={`py-2.5 rounded-lg text-sm font-semibold transition ${
+            category === 'ARTIST'
+              ? 'bg-amber-500 text-zinc-950'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          Artist / Creator
+        </button>
+      </div>
+
+      {errorMessage && (
+        <div className="mb-5 p-3.5 rounded-xl bg-red-950/60 border border-red-500/40 flex items-start gap-2.5 text-sm text-red-200">
+          <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {category === 'ARTIST' && (
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+              Creator Account Type
+            </label>
+            <select
+              value={artistSubtype}
+              onChange={(e) => setArtistSubtype(e.target.value as ArtistSubtype)}
+              className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-100 focus:outline-none focus:border-amber-500"
+            >
+              {ARTIST_SUBTYPES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-zinc-100">
-            Join {env.appName}
-          </h1>
-          <p className="text-xs sm:text-sm text-zinc-400">
-            Choose your account experience to get started
-          </p>
+        )}
+
+        <div>
+          <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            {category === 'ARTIST' ? 'Artist / Stage Name' : 'Display Name'}
+          </label>
+          <input
+            type="text"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            required
+            minLength={2}
+            maxLength={80}
+            placeholder={category === 'ARTIST' ? 'e.g. Eko Brass Collective' : 'Your display name'}
+            className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-100 focus:outline-none focus:border-amber-500"
+          />
         </div>
 
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 space-y-5">
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
-            <button
-              type="button"
-              onClick={() => setTab('LISTENER')}
-              className={`py-2 rounded-lg text-xs font-semibold transition ${
-                tab === 'LISTENER'
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Listener Account
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('ARTIST')}
-              className={`py-2 rounded-lg text-xs font-semibold transition ${
-                tab === 'ARTIST'
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Artist / Creator
-            </button>
-          </div>
+        <div>
+          <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            Email Address
+          </label>
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            autoComplete="email"
+            placeholder="you@example.com"
+            className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-100 focus:outline-none focus:border-amber-500"
+          />
+        </div>
 
-          {error && (
-            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <Input
-              label={tab === 'LISTENER' ? 'Display Name' : 'Artist Display Name'}
-              type="text"
-              required
-              placeholder={tab === 'LISTENER' ? 'Your display name' : 'Your stage or creator name'}
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              leftAddon={<User className="h-4 w-4" />}
-            />
-
-            {tab === 'ARTIST' && (
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-zinc-200">
-                  Artist / Creator Account Type
-                </label>
-                <select
-                  value={accountType}
-                  onChange={(e) => setAccountType(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="SOLO_ARTIST">Solo Artist</option>
-                  <option value="BAND_GROUP">Band / Music Group</option>
-                  <option value="PRODUCER_BEATMAKER">Producer / Beatmaker</option>
-                  <option value="RECORD_LABEL">Record Label / Management</option>
-                  <option value="CREATOR">SEQUENCE FAMILY Creator</option>
-                </select>
-              </div>
-            )}
-
-            <Input
-              label="Email Address"
-              type="email"
-              autoComplete="email"
-              required
-              placeholder="you@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              leftAddon={<Mail className="h-4 w-4" />}
-            />
-
-            <Input
-              label="Password (Min 10 chars, upper, lower & number)"
+        <div>
+          <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            Password
+          </label>
+          <div className="relative">
+            <input
               type={showPassword ? 'text' : 'password'}
-              autoComplete="new-password"
-              required
-              placeholder="Create a strong password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              leftAddon={<Lock className="h-4 w-4" />}
-              rightAddon={
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="text-zinc-400 hover:text-zinc-100 focus:outline-none"
-                >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              }
-            />
-
-            <Input
-              label="Confirm Password"
-              type={showConfirmPassword ? 'text' : 'password'}
-              autoComplete="new-password"
               required
-              placeholder="Repeat your password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              leftAddon={<Lock className="h-4 w-4" />}
-              rightAddon={
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword((prev) => !prev)}
-                  aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
-                  className="text-zinc-400 hover:text-zinc-100 focus:outline-none"
-                >
-                  {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              }
+              minLength={10}
+              autoComplete="new-password"
+              placeholder="Min 10 chars, upper, lower & number"
+              className="w-full px-4 py-3 pr-11 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-100 focus:outline-none focus:border-amber-500"
             />
-
-            <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={acceptedTerms}
-                onChange={(e) => setAcceptedTerms(e.target.checked)}
-                className="mt-0.5 rounded border-zinc-700 accent-amber-500"
-              />
-              <span>
-                I have read and accept the <strong>Terms and Conditions</strong> and royalty/platform
-                policies of {env.appName}.
-              </span>
-            </label>
-
             <button
-              type="submit"
-              disabled={submitting}
-              className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50 flex items-center justify-center gap-2 transition"
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
             >
-              <span>{submitting ? 'Creating account...' : 'Create Account'}</span>
-              <ArrowRight className="h-4 w-4" />
+              {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
             </button>
-          </form>
-
-          <div className="pt-4 border-t border-zinc-800 text-center text-xs text-zinc-400">
-            Already have an account?{' '}
-            <Link to="/login" className="text-amber-400 font-medium hover:underline">
-              Sign in
-            </Link>
           </div>
         </div>
-      </div>
+
+        <label className="flex items-start gap-3 pt-1 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={acceptedTerms}
+            onChange={(e) => setAcceptedTerms(e.target.checked)}
+            className="mt-1 rounded border-zinc-700 bg-zinc-950 text-amber-500 focus:ring-amber-500"
+          />
+          <span className="text-xs text-zinc-400 leading-relaxed">
+            I explicitly agree to the SEQUENCE LIZ MUSIC Terms of Service and Creator Licensing
+            Guidelines.
+          </span>
+        </label>
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold flex items-center justify-center gap-2 transition"
+        >
+          <UserPlus className="w-4 h-4" />
+          {submitting ? 'Creating Account...' : 'Create Account'}
+        </button>
+      </form>
+
+      <p className="mt-6 text-center text-sm text-zinc-400">
+        Already have an account?{' '}
+        <Link to="/login" className="text-amber-400 hover:underline font-medium">
+          Sign In
+        </Link>
+      </p>
     </div>
   );
 };
+
+export default RegisterPage;
