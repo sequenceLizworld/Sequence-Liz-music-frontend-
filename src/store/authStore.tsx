@@ -1,97 +1,129 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { apiRequest } from '../lib/apiClient';
-import type { ArtistProfile, UserProfile } from '../types/domain';
+import { apiRequest } from '../services/apiClient';
+
+export type UserRole = 'LISTENER' | 'ARTIST' | 'SUPER_ADMIN';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  avatarUrl: string | null;
+  isSuspended: boolean;
+  termsAcceptedAt: string;
+  createdAt: string;
+}
+
+export interface ArtistProfile {
+  user_id: string;
+  artist_display_name: string;
+  account_type: string;
+  bio: string;
+  cover_banner_url: string | null;
+  genres: string[];
+  location: string;
+  social_links: Record<string, string>;
+  follower_count: number;
+  badge_tier: 'NONE' | 'ORANGE' | 'BLUE' | 'SUPER_ADMIN';
+  is_verified: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SessionProfilePayload {
+  user: UserProfile;
+  artistProfile: ArtistProfile | null;
+}
 
 interface AuthContextValue {
   user: UserProfile | null;
   artistProfile: ArtistProfile | null;
-  isLoading: boolean;
-  loginWithEmail: (email: string, password: string) => Promise<void>;
+  isAuthenticated: boolean;
+  loading: boolean;
   refreshProfile: () => Promise<void>;
-  logout: () => Promise<void>;
+  signOut: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [artistProfile, setArtistProfile] = useState<ArtistProfile | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [loading, setLoading] = useState(true);
 
-  const loadBackendProfile = useCallback(async () => {
-    const { data: sessionData } = await supabase.auth.getSession();
-    if (!sessionData.session) {
+  const refreshProfile = useCallback(async () => {
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session?.access_token) {
+        setUser(null);
+        setArtistProfile(null);
+        return;
+      }
+
+      const sessionData = await apiRequest<SessionProfilePayload>('/auth/me', {
+        method: 'GET',
+        requireAuth: true,
+      });
+
+      setUser(sessionData.user);
+      setArtistProfile(sessionData.artistProfile ?? null);
+    } catch {
       setUser(null);
       setArtistProfile(null);
-      return;
     }
-
-    const me = await apiRequest<{ user: UserProfile; artistProfile: ArtistProfile | null }>(
-      '/auth/me',
-      { requireAuth: true }
-    );
-    setUser(me.user);
-    setArtistProfile(me.artistProfile);
   }, []);
 
   useEffect(() => {
     let mounted = true;
 
     (async () => {
-      try {
-        await loadBackendProfile();
-      } catch {
-        if (mounted) {
-          setUser(null);
-          setArtistProfile(null);
-        }
-      } finally {
-        if (mounted) setIsLoading(false);
+      await refreshProfile();
+      if (mounted) {
+        setLoading(false);
       }
     })();
 
-    const { data: subscription } = supabase.auth.onAuthStateChange((_event, session) => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!session) {
         setUser(null);
         setArtistProfile(null);
-      } else {
-        loadBackendProfile().catch(() => {});
+        setLoading(false);
+        return;
       }
+      void refreshProfile().finally(() => {
+        if (mounted) setLoading(false);
+      });
     });
 
     return () => {
       mounted = false;
-      subscription.subscription.unsubscribe();
+      subscription.unsubscribe();
     };
-  }, [loadBackendProfile]);
+  }, [refreshProfile]);
 
-  const loginWithEmail = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password,
-    });
-    if (error) {
-      throw new Error(error.message);
+  const signOut = useCallback(async () => {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST', requireAuth: true });
+    } catch {
+      // Proceed with local Supabase sign-out even if backend audit ping fails
     }
-    await loadBackendProfile();
-  };
-
-  const logout = async () => {
     await supabase.auth.signOut();
     setUser(null);
     setArtistProfile(null);
-  };
+  }, []);
 
   return (
     <AuthContext.Provider
       value={{
         user,
         artistProfile,
-        isLoading,
-        loginWithEmail,
-        refreshProfile: loadBackendProfile,
-        logout,
+        isAuthenticated: Boolean(user && !user.isSuspended),
+        loading,
+        refreshProfile,
+        signOut,
       }}
     >
       {children}
@@ -99,8 +131,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 };
 
-export function useAuth() {
+export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
-  return ctx;
+  if (!ctx) {
+    throw new Error('useAuth must be used within an AuthProvider');
   }
+  return ctx;
+        }
